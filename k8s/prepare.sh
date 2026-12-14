@@ -59,6 +59,7 @@ if grep -q '^mirror:' images.lock; then
       postgres:*)          pat="postgres:[0-9][^ ]*" ;;
       redis:*)             pat="redis:[0-9][^ ]*" ;;
       netbox-mcp:*)        pat="netboxlabs/netbox-mcp-server:[^ ]*" ;;
+      openvas-mcp:*)       pat="ghcr.io/greenbone-hive/openvas-mcp:[^ ]*" ;;
       *) continue ;;
     esac
     sed -i -E "s#(^ *image: )${pat}#\1${img}#" k8s/*.yaml

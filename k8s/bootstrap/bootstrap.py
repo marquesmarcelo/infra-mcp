@@ -13,6 +13,8 @@ Variáveis esperadas:
   GLPI_MCP_TOKEN         bearer do glpi-mcp
   NETBOX_MCP_TOKEN       bearer do netbox-mcp
   HUAWEI_MCP_TOKEN       bearer dos servidores da Huawei
+  OPENVAS_GVM_USERNAME   usuário gvmd de LEITURA (auth basic do openvas-mcp)
+  OPENVAS_GVM_PASSWORD   senha desse usuário
 """
 import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
 
@@ -63,19 +65,27 @@ def admin_token():
     if not tok: sys.exit("ERRO: não consegui emitir o JWT de administração")
     return tok
 
-def register(tok, name, url, desc, auth_token=None):
+def register(tok, name, url, desc, auth_token=None, basic=None):
+    """Registra um backend. `basic=(usuario, senha)` usa auth_type=basic — o
+    ContextForge monta o "Authorization: Basic" e o envia a cada chamada ao
+    backend. É o caso do openvas-mcp, que não tem bearer próprio e repassa
+    esse header ao gateway REST como identidade gvmd."""
+    if basic:
+        auth = {"auth_type": "basic", "auth_username": basic[0], "auth_password": basic[1]}
+    elif auth_token:
+        auth = {"auth_type": "bearer", "auth_token": auth_token}
+    else:
+        auth = {"auth_type": "none"}
     st, body = http("GET", f"{GW}/gateways?limit=0", tok)
     for g in unwrap(body):
         if g.get("name") == name:
-            if auth_token:                       # renova credencial a cada run
-                http("PUT", f"{GW}/gateways/{g['id']}", tok,
-                     {"auth_type": "bearer", "auth_token": auth_token})
+            if auth["auth_type"] != "none":       # renova credencial a cada run
+                http("PUT", f"{GW}/gateways/{g['id']}", tok, auth)
             say(f"gateway '{name}' já registrado (id={g['id']})")
             return
     payload = {"name": name, "url": url, "description": desc,
                "transport": "STREAMABLEHTTP", "tags": ["soc"]}
-    payload.update({"auth_type": "bearer", "auth_token": auth_token}
-                   if auth_token else {"auth_type": "none"})
+    payload.update(auth)
     st, body = http("POST", f"{GW}/gateways", tok, payload)
     if st not in (200, 201, 202) or not body or "id" not in body:
         sys.exit(f"ERRO ao registrar '{name}': {st} {body}")
@@ -115,6 +125,17 @@ def main():
     register(tok, "rancher", "http://rancher-mcp:8080/mcp", "Rancher — clusters Kubernetes")
     register(tok, "glpi",    "http://glpi-mcp:8080/mcp",    "GLPI — chamados e inventário", os.environ.get("GLPI_MCP_TOKEN"))
     register(tok, "netbox",  "http://netbox-mcp:8000/mcp",  "NetBox — DCIM/IPAM, fonte de verdade de rede", os.environ.get("NETBOX_MCP_TOKEN"))
+
+    # OpenVAS/Greenbone: auth BASIC com credencial gvmd de LEITURA. O server
+    # não guarda credencial — ela fica só aqui, no registro do gateway, porque
+    # no container viraria identidade fallback de toda chamada anônima.
+    ov_user, ov_pass = os.environ.get("OPENVAS_GVM_USERNAME"), os.environ.get("OPENVAS_GVM_PASSWORD")
+    if ov_user and ov_pass:
+        register(tok, "openvas", "http://openvas-mcp:8000/mcp",
+                 "OpenVAS/Greenbone — varredura de vulnerabilidades", basic=(ov_user, ov_pass))
+    else:
+        print("!! openvas NÃO registrado: OPENVAS_GVM_USERNAME/OPENVAS_GVM_PASSWORD "
+              "ausentes na Secret mcp-openvas-caller-secrets", flush=True)
 
     # Huawei Cloud: um gateway por serviço, todos somente-leitura por construção.
     hw = os.environ.get("HUAWEI_MCP_TOKEN")

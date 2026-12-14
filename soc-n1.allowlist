@@ -41,6 +41,13 @@ netbox-netbox-get-changelogs
 netbox-netbox-get-object-by-id
 netbox-netbox-get-objects
 netbox-netbox-search-objects
+# OpenVAS/Greenbone: o server é somente-leitura por configuração (GVM_READ_ONLY),
+# então o glob alcança ~90 tools de consulta. O slug do gateway aparece duas
+# vezes porque o próprio servidor prefixa suas tools com openvas_ — é o mesmo
+# caso de netbox-netbox-*. Inclui openvas-openvas-export-report, que baixa o
+# relatório (o upstream a anota como leitura): audite se não quiser download
+# no perfil de triagem.
+openvas-openvas-*
 rancher-fleet-bundle-list
 rancher-fleet-cluster-list
 rancher-fleet-drift-detect

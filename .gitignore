@@ -15,8 +15,14 @@ k8s/secrets*.yaml
 /Wazuh-MCP-Server/
 /rancher-mcp-server/
 /huawei-mcp-server/
-/openvas-mcp-server/
 /ragflow/
+
+# Clone do greenbone-hive/openvas-mcp (Rust, `gvm-mcp`). Não é necessário para
+# rodar a stack — a imagem vem pronta do GHCR. Serve para construir a imagem a
+# partir do código do release enquanto o pacote do GHCR não for público, e para
+# ler os docs da versão que está em produção. Fica no v0.2.2, a mesma tag do
+# compose e do manifesto.
+/openvas-mcp-server/
 
 # artefatos de build
 images.lock
@@ -26,3 +32,6 @@ images.lock
 # python
 __pycache__/
 *.pyc
+
+# Estado local do Claude Code (worktrees, settings da sessão).
+/.claude/

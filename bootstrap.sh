@@ -10,8 +10,17 @@ cd "$(dirname "$0")"
 [[ -f .env ]] || { echo "ERRO: .env não existe. Faça: cp .env.example .env"; exit 1; }
 # Carrega apenas as chaves usadas aqui — evita que qualquer valor solto no
 # .env quebre o source (ou execute algo).
-eval "$(grep -E '^(GATEWAY_PORT|PLATFORM_ADMIN_EMAIL|ADMIN_TOKEN_EXPIRY|ZABBIX_MCP_TOKEN|WAZUH_MCP_API_KEY|GLPI_MCP_TOKEN|HUAWEI_MCP_TOKEN)=' .env \
+eval "$(grep -E '^(GATEWAY_PORT|PLATFORM_ADMIN_EMAIL|ADMIN_TOKEN_EXPIRY|ZABBIX_MCP_TOKEN|WAZUH_MCP_API_KEY|GLPI_MCP_TOKEN|NETBOX_MCP_TOKEN|HUAWEI_MCP_TOKEN)=' .env \
         | sed -E 's/[[:space:]]+#.*$//; s/^([A-Z_]+)=(.*)$/export \1=\2/')"
+
+# Senha de verdade não passa por eval: um `p@ss w0rd` viraria dois comandos.
+# Mesmo tratamento do load_env() de k8s/make-secrets.py — tira comentário de
+# fim de linha e um par de aspas em volta. Senha com " #" no meio é o limite
+# conhecido disto; use o .env sem comentário nessa linha.
+env_value() { sed -nE "s/^$1=//p" .env | head -n1 \
+                | sed -E 's/[[:space:]]+#.*$//; s/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/'; }
+OPENVAS_GVM_USERNAME=$(env_value OPENVAS_GVM_USERNAME)
+OPENVAS_GVM_PASSWORD=$(env_value OPENVAS_GVM_PASSWORD)
 
 GW="http://127.0.0.1:${GATEWAY_PORT:-4444}"
 : "${PLATFORM_ADMIN_EMAIL:?PLATFORM_ADMIN_EMAIL não definido no .env}"
@@ -50,8 +59,13 @@ TOKEN=$(docker compose exec -T mcpgateway \
 [[ -n $TOKEN ]] || { echo "ERRO: não consegui gerar o JWT."; exit 1; }
 
 # ── 3. Registra os MCP servers como gateways federados ────────────────────
-register() { # register NOME URL DESCRICAO AUTH_TYPE AUTH_TOKEN
-  local name=$1 url=$2 desc=$3 atype=$4 atoken=${5:-}
+# register NOME URL DESCRICAO AUTH_TYPE [TOKEN | USUARIO SENHA]
+#   bearer <token>            — o caso comum
+#   basic  <usuario> <senha>  — o ContextForge monta o "Authorization: Basic"
+#                               e o envia a cada chamada ao backend
+#   none                      — backend sem autenticação própria
+register() {
+  local name=$1 url=$2 desc=$3 atype=$4 a5=${5:-} a6=${6:-}
   local existing
   existing=$(api GET "/gateways?limit=0" | unwrap | jq -r --arg n "$name" '.[] | select(.name==$n) | .id' | head -n1)
   if [[ -n $existing ]]; then
@@ -59,9 +73,11 @@ register() { # register NOME URL DESCRICAO AUTH_TYPE AUTH_TOKEN
     return
   fi
   local body
-  body=$(jq -n --arg n "$name" --arg u "$url" --arg d "$desc" --arg a "$atype" --arg t "$atoken" \
+  body=$(jq -n --arg n "$name" --arg u "$url" --arg d "$desc" --arg a "$atype" --arg t "$a5" --arg p "$a6" \
     '{name:$n, url:$u, description:$d, transport:"STREAMABLEHTTP", tags:["soc"]}
-     + (if $a=="bearer" then {auth_type:"bearer", auth_token:$t} else {auth_type:"none"} end)')
+     + (if   $a=="bearer" then {auth_type:"bearer", auth_token:$t}
+        elif $a=="basic"  then {auth_type:"basic", auth_username:$t, auth_password:$p}
+        else {auth_type:"none"} end)')
   local out; out=$(api POST "/gateways" "$body")
   if jq -e '.id' >/dev/null 2>&1 <<<"$out"; then
     say "gateway '$name' registrado (id=$(jq -r .id <<<"$out"))"
@@ -78,6 +94,18 @@ register wazuh   http://wazuh-mcp:3000/mcp   "Wazuh — SIEM/XDR"               
 register rancher http://rancher-mcp:8080/mcp "Rancher — clusters Kubernetes"            none
 register glpi    http://glpi-mcp:8080/mcp    "GLPI — chamados e inventário"              bearer "${GLPI_MCP_TOKEN:-}"
 register netbox  http://netbox-mcp:8000/mcp  "NetBox — DCIM/IPAM, fonte de verdade de rede"  bearer "${NETBOX_MCP_TOKEN:-}"
+
+# OpenVAS/Greenbone é o único com auth BASIC: o server não tem bearer próprio
+# e repassa o Authorization recebido ao gateway REST como identidade gvmd. A
+# credencial é de LEITURA no GVM (papel Observer) e fica só aqui, no registro
+# do gateway — nunca no container, onde viraria identidade fallback para toda
+# chamada anônima. Ver o serviço openvas-mcp no docker-compose.yml.
+if [[ -n ${OPENVAS_GVM_USERNAME:-} && -n ${OPENVAS_GVM_PASSWORD:-} ]]; then
+  register openvas http://openvas-mcp:8000/mcp "OpenVAS/Greenbone — varredura de vulnerabilidades" \
+    basic "$OPENVAS_GVM_USERNAME" "$OPENVAS_GVM_PASSWORD"
+else
+  printf '\033[1;33m!!\033[0m openvas NÃO registrado: defina OPENVAS_GVM_USERNAME e OPENVAS_GVM_PASSWORD no .env\n'
+fi
 
 # Huawei Cloud: um gateway por serviço. Todos em somente-leitura por
 # construção — o servidor só registra operação GET/HEAD.

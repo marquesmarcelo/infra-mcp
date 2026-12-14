@@ -1,36 +1,38 @@
 # ---------------------------------------------------------------------------
 # OpenVAS / Greenbone — varredura de vulnerabilidades.
 #
-# Este é o ÚNICO MCP da stack com autorização própria por cliente: a policy
-# (MCP_POLICY_FILE) casa o rótulo da chave em MCP_API_KEYS com um conjunto de
-# tools e de CIDRs permitidos. O gateway usa a chave rotulada "readonly", que
-# não alcança start_scan nem create_target — a recusa acontece aqui, antes de
-# chegar ao GVM.
+# Imagem do REGISTRY INTERNO. O pacote do upstream
+# (ghcr.io/greenbone-hive/openvas-mcp) NÃO é público — anônimo responde
+# UNAUTHORIZED e conta autenticada responde DENIED/read_package. A imagem aqui
+# é montada pelo ./build-openvas-image.sh a partir do binário oficial do
+# release (SHA-256 conferido) e publicada no Harbor. Não passa pelo
+# build-push.sh, que é para os forks.
 #
-# O servidor GVM não faz parte desta stack: aponte GVM_HOST para a instância
-# Greenbone existente. A conta usada deve ser de leitura no GVM (papel Observer
-# ou role customizado só com get_*), pela mesma razão dos outros cinco.
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: openvas-mcp-policy, namespace: mcp-infra}
-data:
-  policy.yaml: |
-    # Autorização do OpenVAS MCP. O nome do cliente casa com o rótulo
-    # atribuído em MCP_API_KEYS ("<token>:<rótulo>").
-    default:
-      allowed_tools: []          # sem rótulo reconhecido, nada é permitido
-      allowed_cidrs: []
-    clients:
-      # É esta que o ContextForge usa.
-      readonly:
-        allowed_tools: [list_targets, list_tasks, get_scan_status, fetch_scan_results]
-        allowed_cidrs: ["*"]
-      # Reservado para operação assistida; a chave não é entregue ao gateway.
-      scanner:
-        allowed_tools: ["*"]
-        allowed_cidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-        max_concurrent_scans: 2
----
+# `greenbone-hive` NÃO é a organização verificada da Greenbone (`greenbone`), e
+# sim uma org de incubação ligada a ela — o `rust-gvm-api` nasceu lá e foi
+# transferido para `greenbone/rust-gvm-api`. O MCP ainda não. Veja "Upstreams"
+# no README.md antes de tratar esta imagem como fornecimento oficial.
+#
+# PRÉ-REQUISITO DURO: este server NÃO fala GMP. Ele fala só com um gateway REST
+# rust-gvm-api v0.5.0 (contrato 0.5.0, rotas sob /api/v1 — o gateway 0.8.x
+# moveu as rotas para /gvm/public/v1 e QUEBRA esta versão) posto na frente do
+# gvmd, e sem esse gateway o pod
+# fica Ready e TODAS as tools respondem erro de conexão. Nem o gvmd nem o
+# gateway REST fazem parte desta stack: GVM_GATEWAY_URL (na Secret) aponta para
+# a instalação que já existe.
+#
+# AUTENTICAÇÃO — este é o único MCP da stack que não guarda credencial:
+# o `Authorization` de cada chamada é REPASSADO ao gateway REST como identidade
+# gvmd. Por isso GVM_USERNAME/GVM_PASSWORD não aparecem aqui e a Secret
+# `mcp-openvas-secrets` não os contém: uma identidade fallback no pod faria
+# toda chamada anônima virar aquele usuário gvmd. A credencial de leitura vive
+# no registro do gateway MCP (auth_type=basic), e o Job de bootstrap a lê da
+# Secret separada `mcp-openvas-caller-secrets` — separada exatamente para que
+# um `envFrom` aqui não a injete no pod por descuido.
+#
+# A conta gvmd usada deve ser de leitura no próprio GVM (papel Observer ou role
+# customizado), pela mesma razão dos outros: GVM_READ_ONLY esconde as tools,
+# não restringe o que a credencial pode fazer por outro caminho.
 apiVersion: v1
 kind: Service
 metadata: {name: openvas-mcp, namespace: mcp-infra}
@@ -46,45 +48,68 @@ spec:
   selector: {matchLabels: {app: openvas-mcp}}
   template:
     metadata:
+      # role: mcp-backend é o que a NetworkPolicy de 40-networkpolicy.yaml
+      # casa para só aceitar tráfego do gateway. Aqui ela é a primeira
+      # barreira de verdade: sem bearer próprio, `initialize` e `tools/list`
+      # respondem a quem alcançar a porta (ver MCP_REQUIRE_CALLER_AUTH).
       labels: {app: openvas-mcp, role: mcp-backend}
     spec:
       containers:
         - name: openvas-mcp
-          image: harbor-internal.dpu.def.br/mcp-infra/openvas-mcp:REPLACE_ME
+          image: harbor-internal.dpu.def.br/mcp-infra/openvas-mcp:v0.2.2
           ports: [{name: http, containerPort: 8000}]
           env:
+            # A imagem já traz os três; explícitos porque é o que o gateway
+            # federa, e default de imagem muda sem a gente ver.
             - {name: MCP_TRANSPORT, value: streamable-http}
-            - {name: MCP_HOST, value: "0.0.0.0"}
-            - {name: MCP_PORT, value: "8000"}
-            - {name: MCP_POLICY_FILE, value: /policy/policy.yaml}
-            # Sem isto o servidor aceitaria qualquer chamada sem credencial.
-            - {name: MCP_ALLOW_UNAUTHENTICATED, value: "0"}
-            - {name: GVM_PORT, value: "9390"}
+            - {name: MCP_BIND_ADDR, value: "0.0.0.0:8000"}
+            # Guarda de DNS-rebinding. A imagem vem com "*" (desligada); aqui
+            # fica restrita ao nome de Service que o gateway usa. As duas
+            # formas estão listadas porque a checagem é do rmcp: entrada sem
+            # porta casa qualquer porta na versão atual, e a semântica já
+            # mudou uma vez.
+            - {name: MCP_ALLOWED_HOSTS, value: "openvas-mcp,openvas-mcp:8000"}
+            # Recusa tool call sem Authorization em vez de servi-la com uma
+            # identidade fallback. A trava é por TOOL CALL: `initialize` e
+            # `tools/list` seguem abertos — quem fecha isso é a NetworkPolicy.
+            - {name: MCP_REQUIRE_CALLER_AUTH, value: "true"}
+            # Trava declarativa, não heurística de nome: só as tools anotadas
+            # com read_only_hint no código do upstream são registradas (~90 das
+            # 174 do conjunto `default`). O que não é registrado o gateway não
+            # descobre, e não entra em perfil nenhum por deslize na allowlist —
+            # a mesma propriedade do glpi-mcp.
+            - {name: GVM_READ_ONLY, value: "true"}
+            - {name: GVM_TOOLSETS, value: default}
+            - {name: GVM_LOG_LEVEL, value: info}
+          # Só GVM_GATEWAY_URL. As credenciais gvmd NÃO entram aqui — leia o
+          # comentário de AUTENTICAÇÃO no topo antes de acrescentar chave.
           envFrom:
             - secretRef: {name: mcp-openvas-secrets}
+          # Probes de TCP, não de HTTP: o servidor roteia APENAS /mcp (não
+          # existe /health), e /mcp sem credencial não é um check útil. Um
+          # httpGet aqui reprovaria sempre — o mesmo motivo do netbox-mcp.
           readinessProbe:
-            httpGet: {path: /health, port: 8000}   # /health não exige credencial
+            tcpSocket: {port: 8000}
             initialDelaySeconds: 10
             periodSeconds: 15
           livenessProbe:
-            httpGet: {path: /health, port: 8000}
+            tcpSocket: {port: 8000}
             initialDelaySeconds: 40
             periodSeconds: 30
           resources:
-            requests: {cpu: 100m, memory: 256Mi}
-            limits:   {memory: 1Gi}
+            requests: {cpu: 50m, memory: 128Mi}
+            limits:   {memory: 512Mi}
           securityContext:
             runAsNonRoot: true
-            # O Dockerfile usa `USER mcp` (nome); o kubelet precisa do número.
-            runAsUser: 1000
+            # Imagem distroless `nonroot`: uid/gid 65532. O kubelet precisa do
+            # número, e o Dockerfile do upstream usa o nome (USER nonroot).
+            runAsUser: 65532
+            runAsGroup: 65532
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           volumeMounts:
-            - {name: policy, mountPath: /policy, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
-        - name: policy
-          configMap: {name: openvas-mcp-policy}
         - name: tmp
           emptyDir: {}

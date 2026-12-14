@@ -47,6 +47,18 @@ if not (root.get("NETBOX_URL") and root.get("NETBOX_TOKEN") and root.get("NETBOX
           "       vazio e o netbox-mcp fica em CrashLoop. Remova 37-mcp-netbox.yaml\n"
           "       do kustomization.yaml se não for usar NetBox.", file=sys.stderr)
 
+if not root.get("OPENVAS_GVM_GATEWAY_URL"):
+    print("AVISO: OPENVAS_GVM_GATEWAY_URL não definido. O openvas-mcp NÃO fala GMP:\n"
+          "       ele depende de um gateway REST rust-gvm-api (>= 0.8.0) na frente do\n"
+          "       gvmd. Sem a URL o container não sobe. Remova 36-mcp-openvas.yaml do\n"
+          "       kustomization.yaml se não for usar OpenVAS.", file=sys.stderr)
+
+if root.get("OPENVAS_GVM_GATEWAY_URL") and not (root.get("OPENVAS_GVM_USERNAME") and root.get("OPENVAS_GVM_PASSWORD")):
+    print("AVISO: OPENVAS_GVM_USERNAME/OPENVAS_GVM_PASSWORD vazios. O openvas-mcp sobe,\n"
+          "       mas ele não guarda credencial: a identidade gvmd vem do Authorization\n"
+          "       que o gateway manda. Sem ela o gateway REST responde 401 a toda tool.",
+          file=sys.stderr)
+
 tem_glpi10 = root.get("GLPI_APP_TOKEN") or root.get("GLPI_USER_TOKEN")
 tem_glpi11 = root.get("GLPI_OAUTH_CLIENT_ID") and root.get("GLPI_OAUTH_CLIENT_SECRET")
 if not (tem_glpi10 or tem_glpi11):
@@ -158,14 +170,23 @@ blocks = [
         "RAGFLOW_API_KEY":  root.get("RAGFLOW_API_KEY", ""),
         "REGISTER_ENABLED": root.get("RAGFLOW_REGISTER_ENABLED", "1"),
     }.items() if v != ""}),
-    secret("mcp-openvas-secrets", {k: v for k, v in {
-        "GVM_HOST":          root.get("OPENVAS_GVM_HOST", ""),
-        "GVM_USERNAME":      root.get("OPENVAS_GVM_USERNAME", ""),
-        "GVM_PASSWORD":      root.get("OPENVAS_GVM_PASSWORD", ""),
-        "GVM_TLS":           root.get("OPENVAS_GVM_TLS", "true"),
-        "GVM_TLS_NO_VERIFY": root.get("OPENVAS_GVM_TLS_NO_VERIFY", ""),
-        "MCP_API_KEYS":      root.get("OPENVAS_MCP_API_KEYS", ""),
-    }.items() if v != ""}),
+    # OpenVAS: na Secret que o POD lê entra só a URL do gateway REST. A chave
+    # vai mesmo vazia de propósito — assim o container falha no boot com
+    # mensagem, em vez de subir Ready apontando para o 127.0.0.1:8080 do
+    # default e deixar toda tool errar.
+    secret("mcp-openvas-secrets", {
+        "GVM_GATEWAY_URL": root.get("OPENVAS_GVM_GATEWAY_URL", ""),
+    }),
+    # Credencial gvmd de LEITURA que o gateway MCP envia no Authorization
+    # (auth_type=basic) e que o openvas-mcp repassa ao gateway REST. Secret
+    # SEPARADA de propósito: se estivesse na de cima, o `envFrom` do
+    # Deployment a injetaria no pod como identidade fallback, e toda chamada
+    # anônima que chegasse à porta agiria como esse usuário gvmd.
+    # Só o Job de bootstrap a consome — ver k8s/50-bootstrap-job.yaml.
+    secret("mcp-openvas-caller-secrets", {
+        "GVM_USERNAME": root.get("OPENVAS_GVM_USERNAME", ""),
+        "GVM_PASSWORD": root.get("OPENVAS_GVM_PASSWORD", ""),
+    }),
     secret("mcp-netbox-secrets", {k: v for k, v in {
         "NETBOX_URL":   root.get("NETBOX_URL", ""),
         "NETBOX_TOKEN": root.get("NETBOX_TOKEN", ""),

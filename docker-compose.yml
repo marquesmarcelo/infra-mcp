@@ -9,11 +9,14 @@
 #                              ──► rancher-mcp :8080/mcp
 #                              ──► glpi-mcp    :8080/mcp
 #                              ──► netbox-mcp  :8000/mcp
+#                              ──► openvas-mcp :8000/mcp
 #                              ──► huawei-<svc> :8080/mcp  (9 serviços)
 #
 # Os MCP servers NÃO publicam porta no host: só existem na rede interna
 # `mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI/NetBox ficam em cada
-# server, nunca no gateway.
+# server, nunca no gateway. O openvas-mcp é a exceção deliberada: ele não guarda
+# credencial nenhuma — a identidade gvmd viaja no Authorization que o gateway
+# manda (ver o serviço, lá embaixo).
 #
 #   cp .env.example .env && $EDITOR .env
 #   docker compose up -d --build
@@ -332,6 +335,80 @@ services:
     # 37-mcp-netbox.yaml usa probe de TCP pela mesma razão.
     # read-only por construção: não existe tool de escrita no código do
     # upstream, então não há par READ_ONLY/ALLOW_* como no glpi-mcp.
+
+  openvas-mcp:
+    # Imagem da organização `greenbone-hive`, publicada só sob tag de release
+    # IMUTÁVEL — o upstream não publica `latest` de propósito. Não tem fork nem
+    # patch nosso: não entra no build-push.sh, só na lista de espelhamento
+    # (`--mirror`).
+    #
+    # `greenbone-hive` NÃO é a organização verificada da Greenbone (essa é
+    # `greenbone`). É organização de incubação ligada a ela: o `rust-gvm-api`
+    # nasceu lá e hoje está em `greenbone/rust-gvm-api` — o redirecionamento do
+    # GitHub comprova a transferência. O MCP ainda não foi transferido. Trate
+    # como terceiro afiliado, não como fornecedor oficial. Veja "Upstreams" no
+    # README.md.
+    #
+    # ATENÇÃO — pré-requisito duro: este server NÃO fala GMP. Ele fala só com
+    # um gateway REST rust-gvm-api v0.5.0 posto na frente do gvmd — contrato
+    # 0.5.0, rotas sob /api/v1. O gateway 0.8.x moveu as rotas para
+    # /gvm/public/v1 e QUEBRA esta versão do MCP. Sem esse
+    # gateway o container SOBE NORMALMENTE e todas as tools respondem erro de
+    # conexão. Nem o gvmd nem o gateway fazem parte desta stack:
+    # OPENVAS_GVM_GATEWAY_URL aponta para a instalação que já existe.
+    #
+    # Se o `docker pull` responder `unauthorized`: em 2026-12-11 este pacote do
+    # GHCR não aceitava pull anônimo, embora o upstream o documente como
+    # público. Caminho e tag abaixo são os documentados — ver "A imagem pode
+    # exigir login no GHCR" no README.md.
+    # Montada pelo ./build-openvas-image.sh (binário oficial do release, SHA-256
+    # conferido). O caminho do upstream não serve: o pacote do GHCR não é
+    # público. Quem tiver acesso a ele pode sobrepor com OPENVAS_MCP_IMAGE.
+    image: ${OPENVAS_MCP_IMAGE:-harbor-internal.dpu.def.br/mcp-infra/openvas-mcp:v0.2.2}
+    container_name: openvas-mcp
+    restart: unless-stopped
+    networks: [mcp-internal]
+    # Só serve quando o gateway REST roda no HOST do Docker (o caso do
+    # `--add-host` do README do upstream). Inofensivo quando não é o caso.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # Origem do gateway REST, SEM o prefixo /gvm/public/v1.
+      GVM_GATEWAY_URL: ${OPENVAS_GVM_GATEWAY_URL:?defina OPENVAS_GVM_GATEWAY_URL no .env}
+      # A imagem já traz estes três; explícitos porque é o que o gateway
+      # federa, e default de imagem muda sem a gente ver.
+      MCP_TRANSPORT: streamable-http
+      MCP_BIND_ADDR: 0.0.0.0:8000
+      # Guarda de DNS-rebinding. A imagem vem com "*" (desligada); aqui fica
+      # restrita ao nome de serviço que o gateway usa. As duas formas estão
+      # listadas porque a checagem é do rmcp: entrada sem porta casa qualquer
+      # porta na versão atual, e isso já mudou de semântica uma vez.
+      MCP_ALLOWED_HOSTS: openvas-mcp,openvas-mcp:8000
+      # Este server NÃO tem bearer próprio e não inventa autenticação: o
+      # Authorization que chega é REPASSADO ao gateway REST como identidade
+      # gvmd. Por isso GVM_USERNAME/GVM_PASSWORD não existem aqui — uma
+      # identidade fallback no container faria toda chamada anônima virar
+      # aquele usuário. A credencial gvmd de leitura fica no registro do
+      # gateway (auth_type=basic, ver bootstrap.sh).
+      #
+      # Com require-caller-auth, chamada de tool sem Authorization é recusada
+      # em vez de cair no fallback. A trava é por TOOL CALL: `initialize` e
+      # `tools/list` seguem abertos a quem alcançar a porta — quem impede isso
+      # é a rede interna aqui e a NetworkPolicy no k8s.
+      MCP_REQUIRE_CALLER_AUTH: "true"
+      # Trava declarativa, não heurística de nome: só as tools anotadas com
+      # read_only_hint no código do upstream são registradas (~90 das 174 do
+      # conjunto `default`). O que não é registrado o gateway não descobre, e
+      # não pode entrar em perfil nenhum por deslize na allowlist — a mesma
+      # propriedade do glpi-mcp. Só mude com intenção.
+      GVM_READ_ONLY: ${OPENVAS_READ_ONLY:-true}
+      GVM_TOOLSETS: ${OPENVAS_TOOLSETS:-default}
+      GVM_HTTP_TIMEOUT: ${OPENVAS_HTTP_TIMEOUT:-30}
+      GVM_LOG_LEVEL: ${OPENVAS_LOG_LEVEL:-info}
+    # Sem healthcheck, pelos dois motivos somados: a imagem é distroless (não
+    # tem shell, curl nem python para rodar um CMD) e o servidor roteia APENAS
+    # /mcp — não existe /health. No k8s o 36-mcp-openvas.yaml usa probe de TCP,
+    # como o netbox-mcp e pela mesma razão.
 
   # ─────────────────────────────────────────────────────────────────────────
   # Huawei Cloud — uma imagem, um container por serviço.

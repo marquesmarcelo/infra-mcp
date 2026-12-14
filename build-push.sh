@@ -45,7 +45,7 @@ PROJECT="${PROJECT_OVERRIDE:-$PROJECT}"
 REPO="$REGISTRY/$PROJECT"
 
 MIRROR=0; DRY=0; MIRROR_ONLY=0; SELECTED=()
-ALL_NAMES=(zabbix-mcp wazuh-mcp rancher-mcp glpi-mcp huawei-mcp openvas-mcp)
+ALL_NAMES=(zabbix-mcp wazuh-mcp rancher-mcp glpi-mcp huawei-mcp)
 # Imagens de TERCEIROS espelháveis: "<origem>=<nome:tag no Harbor>". O nome
 # curto (antes do ':') é o que se passa na linha de comando para espelhar uma
 # só, p.ex.  ./build-push.sh --mirror-only netbox-mcp-server
@@ -54,6 +54,9 @@ MIRROR_PAIRS=(
   "postgres:17-alpine=postgres:17-alpine"
   "redis:8-alpine=redis:8-alpine"
   "netboxlabs/netbox-mcp-server:1.5.0=netbox-mcp:1.5.0"
+  # Greenbone publica só tag de release IMUTÁVEL (não existe `latest`), então
+  # a tag espelhada é a mesma do upstream, de propósito.
+  "ghcr.io/greenbone-hive/openvas-mcp:v0.2.2=openvas-mcp:v0.2.2"
 )
 mirror_names() { local p; for p in "${MIRROR_PAIRS[@]}"; do p="${p#*=}"; echo "${p%%:*}"; done; }
 while [[ $# -gt 0 ]]; do
@@ -111,7 +114,6 @@ declare -A CTX=(
   [rancher-mcp]=rancher-mcp-server
   [glpi-mcp]=glpi-mcp-server
   [huawei-mcp]=huawei-mcp-server
-  [openvas-mcp]=openvas-mcp-server
 )
 declare -A EXTRA=(
   [wazuh-mcp]="--target production"     # pula o stage de scan do Trivy

@@ -37,6 +37,17 @@ spec:
               valueFrom: {secretKeyRef: {name: mcp-netbox-secrets, key: MCP_AUTH_TOKEN}}
             - name: HUAWEI_MCP_TOKEN
               valueFrom: {secretKeyRef: {name: mcp-huawei-secrets, key: HUAWEI_MCP_TOKEN}}
+            # Credencial gvmd de LEITURA do openvas-mcp: o gateway a envia no
+            # Authorization (auth_type=basic) e o server a repassa ao gateway
+            # REST. Vem de Secret SEPARADA da que o pod do openvas-mcp lê — se
+            # estivesse na mesma, o envFrom de lá a injetaria no container como
+            # identidade fallback. Ver 36-mcp-openvas.yaml.
+            # optional: quem não usa OpenVAS não deve ter o Job travado por
+            # causa de uma Secret ausente — o script avisa e segue.
+            - name: OPENVAS_GVM_USERNAME
+              valueFrom: {secretKeyRef: {name: mcp-openvas-caller-secrets, key: GVM_USERNAME, optional: true}}
+            - name: OPENVAS_GVM_PASSWORD
+              valueFrom: {secretKeyRef: {name: mcp-openvas-caller-secrets, key: GVM_PASSWORD, optional: true}}
           volumeMounts:
             - {name: scripts, mountPath: /config}
           resources:
